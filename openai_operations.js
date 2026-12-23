@@ -1,86 +1,68 @@
-// Import modules
 import OpenAI from "openai";
+import { buildChatRequest } from "./chat_utils.js";
 
 export class OpenAIOperations {
     constructor(file_context, openai_key, model_name, history_length) {
-        this.messages = [{role: "system", content: file_context}];
-        this.openai = new OpenAI({
-            apiKey: openai_key,
-        });
+        this.messages = [{ role: "system", content: file_context }];
+        this.openai = new OpenAI({ apiKey: openai_key });
         this.model_name = model_name;
-        this.history_length = history_length;
+        const limit = Number(history_length);
+        this.history_length = Number.isInteger(limit) && limit >= 0 ? limit : 5;
+        this.pending = Promise.resolve();
     }
 
     check_history_length() {
-        // Use template literals to concatenate strings
-        console.log(`Conversations in History: ${((this.messages.length / 2) -1)}/${this.history_length}`);
-        if(this.messages.length > ((this.history_length * 2) + 1)) {
-            console.log('Message amount in history exceeded. Removing oldest user and agent messages.');
-            this.messages.splice(1,2);
+        const storedTurns = (this.messages.length - 1) / 2;
+        const excess = storedTurns - this.history_length;
+        if (excess > 0) this.messages.splice(1, excess * 2);
+    }
+
+    async request(messages) {
+        const response = await this.openai.chat.completions.create(
+            buildChatRequest(this.model_name, messages)
+        );
+        const answer = response.choices?.[0]?.message?.content?.trim();
+        if (!answer) {
+            throw new Error("No assistant text returned (finish reason: " +
+                (response.choices?.[0]?.finish_reason ?? "unknown") + ")");
         }
+        console.log(`Agent Response: ${answer}`);
+        return answer;
+    }
+
+    handleError(error) {
+        console.error("OpenAI request failed:", {
+            status: error?.status,
+            code: error?.code,
+            param: error?.param,
+            message: error?.status === 401 ? "Authentication failed" : error?.message
+        });
+        return "Sorry, something went wrong. Please try again later.";
     }
 
     async make_openai_call(text) {
-        try {
-            //Add user message to  messages
-            this.messages.push({role: "user", content: text});
-
-            //Check if message history is exceeded
-            this.check_history_length();
-
-            // Use await to get the response from openai
-            const response = await this.openai.chat.completions.create({
-                model: this.model_name,
-                messages: this.messages,
-                temperature: 1,
-                max_tokens: 256,
-                top_p: 1,
-                frequency_penalty: 0,
-                presence_penalty: 0,
-            });
-
-            // Check if response has choices
-            if (response.choices) {
-                let agent_response = response.choices[0].message.content;
-                console.log(`Agent Response: ${agent_response}`);
-                this.messages.push({role: "assistant", content: agent_response});
-                return agent_response;
-            } else {
-                // Handle the case when no choices are returned
-                throw new Error("No choices returned from openai");
+        // Serialize requests so parallel chat messages cannot corrupt conversation history.
+        const task = this.pending.then(async () => {
+            try {
+                const userMessage = { role: "user", content: text };
+                const answer = await this.request([...this.messages, userMessage]);
+                this.messages.push(userMessage, { role: "assistant", content: answer });
+                this.check_history_length();
+                return answer;
+            } catch (error) {
+                return this.handleError(error);
             }
-        } catch (error) {
-            // Handle any errors that may occur
-            console.error(error);
-            return "Sorry, something went wrong. Please try again later.";
-        }
+        });
+        this.pending = task.then(() => undefined, () => undefined);
+        return task;
     }
 
     async make_openai_call_completion(text) {
+        // Prompt mode uses the configured modern model without storing history.
         try {
-            const response = await this.openai.completions.create({
-              model: "text-davinci-003",
-              prompt: text,
-              temperature: 1,
-              max_tokens: 256,
-              top_p: 1,
-              frequency_penalty: 0,
-              presence_penalty: 0,
-            });
-
-            // Check if response has choices
-            if (response.choices) {
-                let agent_response = response.choices[0].text;
-                console.log(`Agent Response: ${agent_response}`);
-                return agent_response;
-            } else {
-                // Handle the case when no choices are returned
-                throw new Error("No choices returned from openai");
-            }
+            return await this.request([{ role: "user", content: text }]);
         } catch (error) {
-            // Handle any errors that may occur
-            console.error(error);
-            return "Sorry, something went wrong. Please try again later.";
+            return this.handleError(error);
         }
     }
 }

@@ -8,10 +8,10 @@ import {job} from './keep_alive.js';
 
 import {OpenAIOperations} from './openai_operations.js';
 import {TwitchBot} from './twitch_bot.js';
+import { isEnabled, parseCommands, extractCommandPrompt } from './chat_utils.js';
 
 // start keep alive cron job
 job.start();
-console.log(process.env)
 
 // setup express app
 const app = express();
@@ -40,28 +40,19 @@ if (!HISTORY_LENGTH) {
     HISTORY_LENGTH = 5
 }
 if (!OPENAI_API_KEY) {
-    console.log("No OPENAI_API_KEY found. Please set it as environment variable.")
+    throw new Error("No OPENAI_API_KEY found. Please set it as an environment variable.")
 }
 if (!MODEL_NAME) {
-    MODEL_NAME = "gpt-3.5-turbo"
+    MODEL_NAME = "gpt-6-luna"
 }
 if (!TWITCH_USER) {
     TWITCH_USER = "oSetinhasBot"
     console.log("No TWITCH_USER found. Using oSetinhasBot as default.")
 }
 if (!TWITCH_AUTH) {
-    // https://dev.twitch.tv/console
-    // https://twitchapps.com/tmi/
-    TWITCH_AUTH = "oauth:vgvx55j6qzz1lkt3cwggxki1lv53c2"
-    console.log("No TWITCH_AUTH found. Using oSetinhasBot auth as default.")
+    throw new Error("No TWITCH_AUTH found. Please set the Twitch OAuth token as an environment variable.");
 }
-if (!COMMAND_NAME) {
-    COMMAND_NAME = ["!gpt"]
-} else {
-    // split commands by comma into array
-    COMMAND_NAME = COMMAND_NAME.split(",")
-}
-COMMAND_NAME = COMMAND_NAME.map(function(x){ return x.toLowerCase() })
+COMMAND_NAME = parseCommands(COMMAND_NAME);
 if (!CHANNELS) {
     CHANNELS = ["oSetinhas", "jones88"]
 } else {
@@ -123,46 +114,36 @@ bot.connect(
 bot.onMessage(async (channel, user, message, self) => {
     if (self) return;
 
-    if (ENABLE_CHANNEL_POINTS) {
-        console.log(`The message id is ${user["msg-id"]}`);
-        if (user["msg-id"] === "highlighted-message") {
-            console.log(`The message is ${message}`);
-            const response = await openai_ops.make_openai_call(message);
-            bot.say(channel, response);
-        }
+    const commandPrompt = extractCommandPrompt(message, COMMAND_NAME);
+    const highlighted = isEnabled(ENABLE_CHANNEL_POINTS) && user["msg-id"] === "highlighted-message";
+    if (commandPrompt === null && !highlighted) return;
+
+    let text = commandPrompt === null ? message.trim() : commandPrompt;
+    if (!text) return;
+
+    if (isEnabled(SEND_USERNAME)) {
+        text = "Message from user " + user.username + ": " + text;
     }
-    // check if message is a command started with !COMMAND_NAME (e.g. !gpt) in lower-cased
-    if (message.toLowerCase().startsWith(COMMAND_NAME)) {
-        let text = message.slice(COMMAND_NAME.length);
 
-        if (SEND_USERNAME) {
-            text = "Message from user " + user.username + ": " + text
-        }
+    console.log("Processing Twitch " + (commandPrompt === null ? "highlighted message" : "chat command"));
+    const response = await openai_ops.make_openai_call(text);
 
-        // make openai call
-        const response = await openai_ops.make_openai_call(text);
-
-        // split response if it exceeds twitch chat message length limit
-        // send multiples messages with a delay in between
-        if (response.length > MAX_LENGTH) {
-            const messages = response.match(new RegExp(`.{1,${MAX_LENGTH}}`, "g"));
-            messages.forEach((message, index) => {
-                setTimeout(() => {
-                    bot.say(channel, message);
-                }, 1000 * index);
-            });
-        } else {
-            bot.say(channel, response);
-        }
-        if (ENABLE_TTS === "true") {
-            try {
-                console.log(user.username + ' - ' + user.userstate);
-                const ttsAudioUrl = await bot.sayTTS(channel, response, user.userstate);
-                // Notify clients about the file change
-                notifyFileChange(ttsAudioUrl);
-            } catch (error) {
-                console.error(error);
-            }
+    if (response.length > MAX_LENGTH) {
+        const messages = response.match(new RegExp(`[\\s\\S]{1,${MAX_LENGTH}}`, "g"));
+        messages.forEach((message, index) => {
+            setTimeout(() => {
+                bot.say(channel, message);
+            }, 1000 * index);
+        });
+    } else {
+        bot.say(channel, response);
+    }
+    if (commandPrompt !== null && ENABLE_TTS === "true") {
+        try {
+            await bot.sayTTS(channel, response, user.userstate);
+            notifyFileChange();
+        } catch (error) {
+            console.error(error);
         }
     }
 });
@@ -180,7 +161,6 @@ const messages = [
 
 console.log("GPT_MODE is " + GPT_MODE)
 console.log("History length is " + HISTORY_LENGTH)
-console.log("OpenAI API Key:" + OPENAI_API_KEY)
 console.log("Model Name:" + MODEL_NAME)
 
 app.use(express.json({extended: true, limit: '1mb'}))
@@ -193,7 +173,7 @@ app.all('/', (req, res) => {
     //res.send('Yo!')
 })
 
-if (process.env.GPT_MODE === "CHAT"){
+if (GPT_MODE === "CHAT"){
     fs.readFile("./file_context.txt", 'utf8', function(err, data) {
         if (err) throw err;
         console.log("Reading context file and adding it as system level message for the agent.")

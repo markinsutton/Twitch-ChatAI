@@ -103,8 +103,8 @@ Create 3 new variables. The exact spelling of these variables is important:
 3. _**GPT_MODE**_
   - (default: CHAT)
   - Accepts one of 2 values:
-    - "CHAT" - Chat mode with history, cheaper than prompt mode but also faster. Uses gpt-3.5-turbo as model.
-    - "PROMPT" - Prompt mode, no history. Uses text-davinci-003 as model.
+    - "CHAT" - Chat mode with conversation history, using MODEL_NAME.
+    - "PROMPT" - Prompt mode without conversation history, using MODEL_NAME.
 
 4. _**HISTORY_LENGTH**_
   - (default: 3)
@@ -114,19 +114,16 @@ Create 3 new variables. The exact spelling of these variables is important:
   - This gives ChatGPT the ability to remember things and allow conversations instead of static prompts.
 
 5. _**MODEL_NAME**_
-  - (default: gpt-3.5-turbo)
-  - Accepts one of 2 values:
-    - "gpt-3.5-turbo" - The default model. This is the fastest and cheapest model. It is also the least accurate.
-    - "text-davinci-003" - Most expensive model.
-    - "gpt-4" - Most accurate model and if you have the plan for it!
+  - Default: `gpt-6-luna` (fast, cost-efficient GPT-6 model).
+  - Set this to a supported Chat Completions model ID available to your OpenAI API project.
+  - Luna requests use `max_completion_tokens` and `reasoning_effort: "none"` for low latency.
 
 6.3. Optional Variables only for Render
 
 6. _**COMMAND_NAME**_
-  - (default: chat)
-  - You can add an exclamation mark (!) before the command name to make look like a twitch command.
-  - Accepts a string.
-  - Defines the command that will be used to trigger the bot.
+  - Default when unset: `!gpt` (the Render template preconfigures `chat`).
+  - Accepts comma-separated commands, e.g. `!gpt,!ask`.
+  - Commands are matched case-insensitively as a complete first word, followed by a question.
 
 7. _**TWITCH_USER**_
 This step can be complicated.
@@ -212,3 +209,12 @@ Twitch has a 400 character limit on chat messages.
 If you want to continue a conversation, you can use the !continue command.
 
 $(urlfetch https://your-cyclic-url.app/continue")
+
+
+### Credential safety
+
+Keep `OPENAI_API_KEY` and `TWITCH_AUTH` in Render's Environment settings. Do not commit either value to GitHub or print the environment in your logs. Revoke and replace any credentials previously exposed in logs or repository history. The bot requires both values to start.
+
+### Tests
+
+Run `npm test` for the API request and Twitch command regression tests.
